@@ -1,7 +1,7 @@
 import {accounts} from './accounts.mjs'
 import { createServer } from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
-import { readFileSync, mkdirSync, readdirSync } from 'node:fs'
+import { readFileSync, mkdirSync, readdirSync, realpathSync } from 'node:fs'
 import { extname, join, resolve, dirname, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { timingSafeEqual,createHash } from 'node:crypto'
@@ -97,7 +97,11 @@ export function application(dbPath,pass,origin){
  server.once('close',()=>db.close())
  return server
 }
-if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+const entryPath=fileURLToPath(import.meta.url)
+let isMain=false
+try{isMain=!!process.argv[1]&&realpathSync(process.argv[1])===realpathSync(entryPath)}catch{}
+if(isMain||process.env.UHF_DB_PATH){
  process.umask(0o077)
- application(process.env.UHF_DB_PATH,process.env.UHF_ADMIN_PASSWORD,process.env.UHF_ORIGIN).listen(Number(process.env.PORT)||3000,'0.0.0.0')
+ const port=Number(process.env.PORT)||3000
+ application(process.env.UHF_DB_PATH,process.env.UHF_ADMIN_PASSWORD,process.env.UHF_ORIGIN).listen(port,'0.0.0.0',()=>console.log('Upper Hands Foundation listening on port '+port))
 }
