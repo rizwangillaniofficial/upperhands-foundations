@@ -1,0 +1,140 @@
+import {application} from './server.js'
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {randomUUID} from 'node:crypto'
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {Readable} from 'node:stream'
+const origin='https://www.upperhandsfoundation.com',pass=randomUUID()
+const auth='Basic '+Buffer.from('admin:'+pass).toString('base64')
+function invoke(server,url,body,authorization,from=origin,cookie){
+ return new Promise(resolve=>{
+ const req=Readable.from(body?[typeof body==='string'?body:JSON.stringify(body)]:[])
+ Object.assign(req,{method:body?'POST':'GET',url,headers:{cookie,origin:from,authorization,'content-type':'application/json'}})
+ const res={setHeader(k,v){if(k==='Set-Cookie')this.cookie=v.split(';')[0]},writeHead(code){this.code=code},end(data){resolve({cookie:this.cookie,code:this.code,body:String(data)})}}
+ server.emit('request',req,res)
+ })
+}
+test('Pages, language alternatives, site links and SEO',async()=>{
+ const s=application(':memory:',pass,origin)
+ const urls=[...readFileSync('public/sitemap.xml','utf8').matchAll(/<loc>([^<]+)<\/loc>/g)].map(x=>new URL(x[1]).pathname)
+ assert.equal(new Set(urls).size,204)
+ const links=new Set()
+ for(const url of urls){
+ const {code,body}=await invoke(s,url)
+ assert.equal(code,200,url)
+ assert.ok(body.includes('rel="canonical" href="'+origin+url+'"'))
+ assert.ok(body.includes('name="description"')&&body.includes('application/ld+json'))
+ assert.equal(body.match(/<h1[ >]/g)?.length,1,url)
+ for(const m of body.matchAll(/(?:href|src|srcSet)="(\/[^"]+)"/g))links.add(m[1].split('?')[0].split('#')[0])
+ }
+ for(const url of links)assert.equal((await invoke(s,url)).code,200,url)
+ assert.equal((await invoke(s,'/schema.sql')).code,404)
+ assert.equal((await invoke(s,'/admin')).code,401)
+ s.emit('close')
+})
+test('Enquiries, inbox access, retained messages after restart and review',async()=>{
+ const d=mkdtempSync(join(tmpdir(),'uhf-')),db=join(d,'qa.db')
+ let s=application(db,pass,origin)
+ try{
+ const url='/api/enquiries'
+ const data={kind:'question',name:'QA test',email:'x@example.invalid',cause:'general',lang:'ur',message:'خدمت <b>test</b>',consent:'on'}
+ assert.equal((await invoke(s,url,{...data,consent:''})).code,400)
+ assert.equal((await invoke(s,url,{...data,cause:'unknown'})).code,400)
+ assert.equal((await invoke(s,url,data,null,'https://wrong.invalid')).code,403)
+ let ref
+ for(const kind of ['question','partner','donation','support','question']){
+ const r=await invoke(s,url,{...data,kind,...(kind==='donation'?{amount:'5000'}:{})})
+ assert.equal(r.code,201,r.body);ref=JSON.parse(r.body).ref
+ }
+ assert.equal((await invoke(s,url,data)).code,429)
+ s.emit('close');s=application(db,pass,origin)
+ assert.equal((await invoke(s,'/admin',null,'wrong')).code,401)
+ const inbox=await invoke(s,'/admin',null,auth)
+ assert.equal(inbox.code,200)
+ assert.ok(inbox.body.includes(ref)&&inbox.body.includes('PKR 5000')&&inbox.body.includes('خدمت &lt;b&gt;test&lt;/b&gt;'))
+ assert.equal((await invoke(s,'/admin','ref='+ref+'&status=reviewed',auth)).code,303)
+ assert.ok(!(await invoke(s,'/admin?status=new',null,auth)).body.includes(ref))
+ }finally{s.emit('close');rmSync(d,{force:true,recursive:true})}
+})
+test('Founder identity, Facebook links, archive and bilingual metadata',async()=>{
+ const app=application(':memory:',pass,origin)
+ for(const lang of ['en','ur']){
+  const prefix=lang==='ur'?'/ur':''
+  const page=prefix+'/about/founder'
+  const {body}=await invoke(app,page)
+  assert.ok(body.includes('lang="'+lang+'" dir="'+(lang==='ur'?'rtl':'ltr')+'"'))
+  for(const code of ['en','ur','x-default'])assert.ok(body.includes('hrefLang="'+code+'"'))
+  assert.equal((body.match(/href="https:\/\/www.facebook.com\/mazhar.saleem.3954\/posts\//g)||[]).length,3)
+  assert.ok(body.includes('a.1587382001303179'))
+  assert.ok(body.includes('og:type" content="profile'))
+  assert.ok(body.includes('id="archive"'))
+  const entities=JSON.parse(body.split('application/ld+json">')[1].split('</script>')[0])['@graph']
+  const person=entities.find(o=>o['@type']==='Person')
+  assert.equal(person.sameAs[0],'https://www.facebook.com/mazhar.saleem.3954')
+  assert.equal(entities.find(o=>o['@type']==='ProfilePage').mainEntity['@id'],person['@id'])
+  assert.equal(entities.find(o=>o['@type']==='Organization').founder['@id'],person['@id'])
+  for(const link of [prefix||'/',prefix+'/about',page,prefix+'/programs']){
+   const html=(await invoke(app,link)).body
+   assert.ok(html.includes('href="'+page+'"'))
+   assert.ok(html.includes('href="'+person.sameAs[0]+'"'))
+   assert.ok(html.includes('src="/facebook.svg"'))
+   assert.ok(html.includes('href="https://www.facebook.com/upperhandsfoundation"'))
+  }
+ }
+ app.emit('close')
+})
+test('Volunteer account, persistence, isolation, duplicate protection and sign-out',async()=>{
+ const d=mkdtempSync(join(tmpdir(),'uhf-')),db=join(d,'qa.db')
+ let s=application(db,pass,origin)
+ const member=(body,cookie)=>invoke(s,'/api/member',body,null,origin,cookie)
+ const data={action:'signup',name:'QA Volunteer',email:'volunteer@example.invalid',password:randomUUID()}
+ const apply={action:'volunteer',city:'Lahore',cause:'general',lang:'ar',message:'Training on Saturdays',consent:'on'}
+ try{
+ assert.equal((await member(apply)).code,401)
+ assert.equal((await member({...data,password:'abc'})).code,400)
+ const first=await member(data)
+ assert.equal(first.code,200)
+ assert.ok(first.cookie.startsWith('__Host-uhf='))
+ assert.equal((await member(data)).code,409)
+ assert.equal((await member({...apply,consent:''},first.cookie)).code,400)
+ const result=JSON.parse((await member(apply,first.cookie)).body)
+ assert.equal(result.application.status,'new')
+ assert.equal(JSON.parse((await member(apply,first.cookie)).body).application.ref,result.application.ref)
+ const other=await member({...data,email:'other@example.invalid'})
+ assert.equal(JSON.parse((await member(null,other.cookie)).body).application,null)
+ assert.equal((await member({action:'logout'},first.cookie)).code,200)
+ assert.equal(JSON.parse((await member(null,first.cookie)).body).user,null)
+ s.emit('close');s=application(db,pass,origin)
+ const ref=result.application.ref
+ assert.ok((await invoke(s,'/admin',null,auth)).body.includes('Training on Saturdays'))
+ assert.equal((await invoke(s,'/admin','ref='+ref+'&status=reviewed',auth)).code,303)
+ assert.equal((await member({...data,action:'login',password:randomUUID()})).code,401)
+ const back=await member({...data,action:'login'})
+ assert.equal(JSON.parse(back.body).application.status,'reviewed')
+ assert.equal((await invoke(s,'/api/enquiries',{...data,...apply,kind:'volunteer'})).code,400)
+ }finally{s.emit('close');rmSync(d,{force:true,recursive:true})}
+})
+test('Every language has 20 pages and 13 hreflang references with no private URLs in sitemap',async()=>{
+ const s=application(':memory:',pass,origin)
+ const urls=readFileSync('public/sitemap.xml','utf8')
+ const titles=new Set()
+ for(const lang of 'en ar bn da nl fr de nb es sv tr ur'.split(' ')){
+ const prefix=lang==='en'?'':'/'+lang
+ const pages=[...urls.matchAll(/<loc>([^<]+)<\/loc>/g)].map(x=>new URL(x[1]).pathname).filter(x=>lang==='en'?!/^\/[a-z]{2}(\/|$)/.test(x):x===prefix||x.startsWith(prefix+'/'))
+ assert.equal(pages.length,17)
+ for(const url of [...pages,...['account','sign-in','sign-up'].map(a=>prefix+'/'+a)]){
+ const {body,code}=await invoke(s,url)
+ assert.equal(code,200)
+ assert.ok(body.includes('lang="'+lang+'" dir="'+(['ar','ur'].includes(lang)?'rtl':'ltr')+'"'))
+ assert.ok(!body.includes('undefined'))
+ assert.equal((body.match(/rel="alternate" hrefLang=/g)||[]).length,13)
+ assert.equal(body.includes('noindex'),!pages.includes(url))
+ assert.ok(body.includes('https://www.rizwangillani.blog'))
+ titles.add(body.match(/<title>(.+?)<\/title>/)[1])
+ }
+ }
+ assert.equal(titles.size,240)
+ s.emit('close')
+})
