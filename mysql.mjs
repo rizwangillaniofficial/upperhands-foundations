@@ -2,7 +2,7 @@ import {readFileSync} from 'node:fs'
 import {insert} from './submit.mjs'
 export async function connect(url){
  const {default:mysql}=await import('mysql2/promise')
- const pool=mysql.createPool(url)
+ const pool=mysql.createPool({uri:url,allowPublicKeyRetrieval:true})
  for(const sql of readFileSync(new URL('./mysql.sql',import.meta.url),'utf8').split(';').filter(s=>s.trim()))await pool.query(sql)
  async function transaction(fn){
   const c=await pool.getConnection()
