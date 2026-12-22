@@ -55,3 +55,40 @@ Local typefaces include DM Sans, Newsreader, Noto Sans Bengali and Noto Nastaliq
 ## MySQL staging (uhf-staging branch only)
 
 By default the app uses SQLite exactly as in production. MySQL is used only when `UHF_USE_MYSQL=1` is set, in which case `DATABASE_URL` must also be set; if it is missing or the connection fails, the server refuses to start instead of silently falling back to SQLite. Keep the existing Hostinger entry point (`server.js`), startup fix, port and bind address. `mysql.sql` creates missing tables only (enquiries, members, sessions, applications, oauth_pending); existing SQLite records are not copied, so a separate verified migration plan is required before any cutover. Run `npm ci` and `npm test` in the isolated branch; the optional GitHub workflow runs the suite against an isolated MySQL service on pushes to `uhf-staging` only. No production release without explicit approval.
+
+## Google sign-in (optional)
+
+Sign-in and sign-up pages show one unified card with Sign in / Sign up tabs, a "Continue with Google" button and the existing email form, in all 12 languages. Google uses the OAuth 2.0 authorization-code flow with PKCE (`GET /auth/google`, `GET /auth/google/callback`); the single-use state is stored in the `oauth_pending` table (SQLite or MySQL, whichever backend is active), only Google-verified emails are accepted, and a member + the usual 7-day session are created in the same database as email accounts. A Google-created account has no usable password; signing in with Google using an email that already has a password account signs into that same account.
+
+To enable it, create a Google Cloud OAuth 2.0 Web client and set these environment variables on the host (never in code or chat):
+
+| Variable | Setting |
+| --- | --- |
+| GOOGLE_CLIENT_ID | OAuth client ID from Google Cloud Console |
+| GOOGLE_CLIENT_SECRET | OAuth client secret from Google Cloud Console |
+
+Register this exact authorized redirect URI on the Google client (it must match `UHF_ORIGIN` + `/auth/google/callback`):
+
+`https://upperhandsfoundation.com/auth/google/callback`
+
+If the variables are not set, `/auth/google` returns a friendly 503 page and email sign-in keeps working. For user data to land in Hostinger MySQL, the app must also run with `UHF_USE_MYSQL=1` and a valid `DATABASE_URL`; otherwise accounts are stored in SQLite.
+
+## Email verification, profile and security
+
+New email/password sign-ups must verify their email before signing in. Sign-up creates an unverified member and emails a single-use verification link (`/verify-email?token=...`, token stored hashed, valid 24 hours) with a button and a fallback link; clicking it shows a confirmation page with a Sign in button (no auto-login). Unverified sign-in is refused with a clear message and a Resend option (`resend-verification` action, rate-limited, generic response). Google sign-in counts as verified and stores the Google profile photo. Members created before this feature are grandfathered as verified by an idempotent migration (`email_verified` column, default 1; `photo` column) on both SQLite and MySQL.
+
+The account page shows a professional profile card: photo (or initials avatar), name, email with a Verified badge, and Member since date, in all 12 languages. `GET /api/profile` (same payload as `GET /api/member`) returns the current member profile JSON.
+
+To send verification email, create a mailbox (for example `info@upperhandsfoundation.com` in Hostinger email) and set these environment variables on the host (never in code or chat):
+
+| Variable | Setting |
+| --- | --- |
+| SMTP_HOST | Mail server host from Hostinger email settings |
+| SMTP_PORT | 465 (SSL) or 587 (STARTTLS) |
+| SMTP_USER | Full mailbox address |
+| SMTP_PASS | Mailbox password |
+| MAIL_FROM | Sender, e.g. `Upper Hands Foundation <info@upperhandsfoundation.com>` |
+
+If SMTP is not configured, sign-up still creates the account but clearly reports that the verification email could not be sent; the token is never exposed in an API response.
+
+Security included: login lockout/backoff per email+IP (and per-IP cap) after repeated failures with generic error messages (no user enumeration on sign-in/resend), hashed single-use expiring verification/OAuth tokens, HttpOnly+Secure+SameSite session cookies with rotation on login and a sign-out-everywhere option, strict CSP plus nosniff/frame/Permissions/Referrer/HSTS headers, Origin (CSRF) checks on all POST APIs, 12+ character passwords with a common-password denylist, input length caps and a JSON body size limit, and rate limiting on the admin inbox Basic auth.

@@ -33,7 +33,10 @@ const dest=base+(vol?'/volunteer':'/account'),suffix=vol?'?next=volunteer':''
 const hosted=host==='sites'
 if(location.search||location.hash)for(const a of all('.langs a')){a.search=location.search;a.hash=location.hash}
 if(suffix)for(const a of all('[data-auth-switch],.guest a'))a.search=suffix
+const google=q('[data-google]')
+if(google&&vol){const u=new URL(google.href);u.searchParams.set('next','volunteer');google.href=u.pathname+u.search}
 const form=q('#enquiry'),auth=q('#auth')
+if(auth&&params.get('error')==='google')auth.querySelector('output').textContent=error
 if(form){
  for(const [key,par] of [['cause','cause'],['kind','type']]){
  const el=form.elements[key],v=params.get(par)
@@ -50,6 +53,13 @@ function display(data){
  q('#visitor').hidden=true;q('#welcome').hidden=false
  q('[data-name]').textContent=data.user.name
  q('[data-email]').textContent=data.user.email
+ const photo=q('[data-photo]'),initials=q('[data-initials]'),badge=q('[data-verified]'),since=q('[data-member-since]')
+ if(photo&&initials){
+  if(data.user.photo){photo.src=data.user.photo;photo.hidden=false;initials.hidden=true}
+  else{photo.hidden=true;initials.hidden=false;initials.textContent=data.user.name.split(/\s+/).filter(Boolean).slice(0,2).map(w=>w[0]).join('').toUpperCase()||'?'}
+ }
+ if(badge)badge.hidden=!data.user.verified
+ if(since&&data.user.memberSince)since.textContent=since.dataset.label+' '+new Intl.DateTimeFormat(document.documentElement.lang||'en',{day:'numeric',month:'long',year:'numeric'}).format(new Date(data.user.memberSince))
  q('#apply').hidden=kind==='volunteer'||Boolean(data.application)
  if(data.application){
   if(form)form.hidden=true
@@ -76,8 +86,23 @@ async function init(){
 init().catch(()=>{if(auth)auth.querySelector('output').textContent=error})
 async function post(url,body){
  const res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
- if(!res.ok)throw res.status
- return res.json()
+ const data=await res.json().catch(()=>({}))
+ if(!res.ok)throw {status:res.status,data}
+ return data
+}
+const ur=document.documentElement.lang==='ur'
+const verifyText={
+ sent:ur?'اکاؤنٹ بن گیا ہے۔ ہم نے آپ کی ای میل پر تصدیقی لنک بھیجا ہے — پہلے تصدیق کریں، پھر سائن اِن کریں۔':'Account created. We sent a verification link to your email — please verify, then sign in.',
+ failed:ur?'اکاؤنٹ بن گیا ہے لیکن تصدیقی ای میل ابھی نہیں بھیجی جا سکی۔ کچھ دیر بعد دوبارہ بھیجیں یا سپورٹ سے رابطہ کریں۔':'Account created, but we could not send the verification email right now. Please resend in a little while, or contact support.',
+ unverified:ur?'پہلے اپنی ای میل کی تصدیق کریں۔ ان باکس میں تصدیقی لنک دیکھیں یا نیچے سے دوبارہ بھیجیں۔':'Please verify your email first. Check your inbox for the verification link, or resend it below.',
+ resend:ur?'تصدیقی ای میل دوبارہ بھیجیں':'Resend verification email',
+ resent:ur?'اگر اس ای میل پر غیر تصدیق شدہ اکاؤنٹ موجود ہے تو نیا تصدیقی لنک بھیج دیا گیا ہے۔':'If an unverified account exists for that email, a new verification link has been sent.'
+}
+function showResend(out,email){
+ let btn=q('#resend-verify')
+ if(!btn){btn=document.createElement('button');btn.type='button';btn.id='resend-verify';btn.className='btn';out.after(btn)}
+ btn.textContent=verifyText.resend;btn.disabled=false
+ btn.onclick=async()=>{btn.disabled=true;try{await post(api,{action:'resend-verification',email});out.textContent=verifyText.resent}catch{out.textContent=error}btn.disabled=false}
 }
 for(const f of [auth,form].filter(Boolean)){
  f.addEventListener('submit',async e=>{
@@ -91,6 +116,13 @@ for(const f of [auth,form].filter(Boolean)){
   try{
    const result=await post(f.getAttribute('action'),data)
    if(f===auth){
+    if(result.verificationRequired){
+     out.textContent=result.emailSent?verifyText.sent:verifyText.failed
+     showResend(out,data.email)
+     button.disabled=false
+     out.tabIndex=-1;out.focus()
+     return
+    }
     if(hosted&&!result.user){location.assign(base+'/sign-up'+suffix);return}
     if(!result.user)throw Error()
     location.assign(dest);return
@@ -101,9 +133,11 @@ for(const f of [auth,form].filter(Boolean)){
    }
    if(!result.ok)throw Error()
    f.replaceChildren(out);out.textContent=sent+' · '+result.ref
-  }catch(code){
+  }catch(err){
+   const code=err?.status||err
    if(code===401&&data.action==='volunteer')location.assign(base+'/sign-in?next=volunteer')
-   out.textContent=f===auth&&code===401?invalid:f===auth&&code===409?taken:error
+   if(f===auth&&code===403&&err?.data?.error==='unverified'){out.textContent=verifyText.unverified;showResend(out,data.email)}
+   else out.textContent=f===auth&&err?.data?.message&&document.documentElement.lang==='en'?err.data.message:f===auth&&code===401?invalid:f===auth&&code===409?taken:error
    button.disabled=false
   }
   out.tabIndex=-1;out.focus()
@@ -111,6 +145,9 @@ for(const f of [auth,form].filter(Boolean)){
 }
 if(q('#logout'))q('#logout').onclick=async()=>{
  try{await post(api,{action:'logout'});location.replace(base||'/')}catch{q('#logout').textContent=error}
+}
+if(q('#logout-all'))q('#logout-all').onclick=async()=>{
+ try{await post(api,{action:'logout-all'});location.replace(base||'/')}catch{q('#logout-all').textContent=error}
 }
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()})
 })()

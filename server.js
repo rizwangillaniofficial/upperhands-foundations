@@ -34,7 +34,7 @@ async function inbox(db,url){
  <form method="post" action="/admin"><input type="hidden" name="ref" value="${esc(r.ref)}"><input type="hidden" name="status" value="${r.status==='new'?'reviewed':'new'}"><button class="btn">${r.status==='new'?'Mark reviewed':'Reopen'}</button></form></article>`).join('')}
  <div class="actions">${page>1?'<a href="'+link(page-1)+'">Previous</a>':''}${rows.length>25?'<a href="'+link(page+1)+'">Next</a>':''}</div></main></body></html>`
 }
-export function application(dbPath,pass,origin,mysql){
+export function application(dbPath,pass,origin,mysql,options={}){
  if(!mysql&&dbPath!==':memory:'){
   if(!dbPath||!dbPath.startsWith('/')||resolve(dbPath).startsWith(web+sep))throw Error('Set UHF_DB_PATH to a persistent absolute file path outside public.')
   mkdirSync(dirname(dbPath),{recursive:true,mode:0o700})
@@ -48,24 +48,40 @@ export function application(dbPath,pass,origin,mysql){
    db.exec('BEGIN;'+readFileSync(join(base,'schema.sql'),'utf8')+'; COMMIT;')
   }
  }
- const member=accounts(db,causes)
+ const member=accounts(db,causes,{origin,...options})
  const expected=hash('Basic '+Buffer.from('admin:'+pass).toString('base64'))
+ const adminFailures=new Map()
  const server=createServer(async(req,res)=>{
   const send=(code,body,type='text/plain; charset=utf-8')=>{res.writeHead(code,{'Content-Type':type});res.end(body)}
   res.setHeader('X-Content-Type-Options','nosniff')
   res.setHeader('Referrer-Policy','strict-origin-when-cross-origin')
-  res.setHeader('Content-Security-Policy',"default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+  res.setHeader('X-Frame-Options','DENY')
+  res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=(), payment=()')
+  res.setHeader('Strict-Transport-Security','max-age=31536000; includeSubDomains')
+  // No inline scripts/styles on the site; Google profile photos need https: images.
+  res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: data:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
   res.setHeader('Cache-Control','no-store')
   try{
    const url=new URL(req.url,origin),p=url.pathname
-   if(p==='/api/member'&&req.method==='GET')return await member(req,res,send)
+   if((p==='/api/member'||p==='/api/profile')&&req.method==='GET')return await member(req,res,send)
+   if(p==='/verify-email'&&req.method==='GET')return await member.verify(req,res,send,url)
+   if((p==='/auth/google'||p==='/auth/google/callback')&&req.method==='GET')return await member.google(req,res,send,url)
    const admin=p==='/admin'
    if(admin){
     res.setHeader('X-Robots-Tag','noindex, nofollow')
+    const adminIp=String(req.headers['x-forwarded-for']||'').split(',')[0].trim()||req.socket?.remoteAddress||'unknown'
+    const adminItem=adminFailures.get(adminIp)
+    if(adminItem&&adminItem.lockedUntil>Date.now())return send(429,'Too many attempts. Please try again later.')
     if(!timingSafeEqual(hash(req.headers.authorization||''),expected)){
+     const item=adminItem||{count:0,lockedUntil:0,last:0}
+     if(Date.now()-item.last>600000)item.count=0
+     item.count++;item.last=Date.now()
+     if(item.count>=10)item.lockedUntil=Date.now()+900000
+     adminFailures.set(adminIp,item)
      res.setHeader('WWW-Authenticate','Basic realm="Upper Hands Inbox", charset="UTF-8"')
      return send(401,'Authentication required')
     }
+    adminFailures.delete(adminIp)
    }
    if(req.method==='POST'){
     if(req.headers.origin!==origin)return send(403,'Invalid origin')

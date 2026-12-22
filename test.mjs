@@ -1,8 +1,8 @@
 import {application} from './server.js'
 import {connect} from './mysql.mjs'
-async function testApp(file){
+async function testApp(file,options){
  const mysql=process.env.UHF_MYSQL_TEST==='1'?await connect('mysql://testapp:disposable_local_only@127.0.0.1:3306/uhf_ci'):null
- return application(file,pass,origin,mysql)
+ return application(file,pass,origin,mysql,options)
 }
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -17,7 +17,7 @@ function invoke(server,url,body,authorization,from=origin,cookie){
  return new Promise(resolve=>{
  const req=Readable.from(body?[typeof body==='string'?body:JSON.stringify(body)]:[])
  Object.assign(req,{method:body?'POST':'GET',url,headers:{cookie,origin:from,authorization,'content-type':'application/json'}})
- const res={setHeader(k,v){if(k==='Set-Cookie')this.cookie=v.split(';')[0]},writeHead(code){this.code=code},end(data){resolve({cookie:this.cookie,code:this.code,body:String(data)})}}
+ const res={headers:{},setHeader(k,v){this.headers[k]=v;if(k==='Set-Cookie'){this.cookies=[].concat(v);this.cookie=this.cookies.find(c=>c.startsWith('__Host-uhf='))?.split(';')[0]}},writeHead(code){this.code=code},end(data){resolve({cookie:this.cookie,cookies:this.cookies,headers:this.headers,code:this.code,body:String(data)})}}
  server.emit('request',req,res)
  })
 }
@@ -92,22 +92,47 @@ test('Founder identity, Facebook links, archive and bilingual metadata',async()=
 })
 test('Volunteer account, persistence, isolation, duplicate protection and sign-out',async()=>{
  const d=mkdtempSync(join(tmpdir(),'uhf-')),db=join(d,'qa.db')
- let s=await testApp(db,pass,origin)
+ const sentMail=[]
+ const mailer=async m=>{sentMail.push(m)}
+ let s=await testApp(db,{mailer})
  const member=(body,cookie)=>invoke(s,'/api/member',body,null,origin,cookie)
+ async function signupVerified(data){
+  const r=await member(data)
+  assert.equal(r.code,200,r.body)
+  assert.equal(JSON.parse(r.body).verificationRequired,true)
+  assert.ok(!r.cookie)
+  const mail=sentMail.find(m=>m.to===data.email)
+  assert.ok(mail,'verification email sent')
+  const token=mail.text.match(/token=([0-9a-f]{64})/)[1]
+  assert.equal((await invoke(s,'/verify-email?token='+token)).code,200)
+  const login=await member({...data,action:'login'})
+  assert.equal(login.code,200,login.body)
+  return login
+ }
  const data={action:'signup',name:'QA Volunteer',email:'volunteer@example.invalid',password:randomUUID()}
  const apply={action:'volunteer',city:'Lahore',cause:'general',lang:'ar',message:'Training on Saturdays',consent:'on'}
  try{
  assert.equal((await member(apply)).code,401)
  assert.equal((await member({...data,password:'abc'})).code,400)
- const first=await member(data)
+ const pending=await member(data)
+ assert.equal(pending.code,200)
+ assert.equal(JSON.parse(pending.body).emailSent,true)
+ assert.ok(!pending.cookie)
+ assert.equal((await member({...data,action:'login'})).code,403)
+ assert.equal((await member(data)).code,409)
+ const token=sentMail.find(m=>m.to===data.email).text.match(/token=([0-9a-f]{64})/)[1]
+ const verified=await invoke(s,'/verify-email?token='+token)
+ assert.equal(verified.code,200)
+ assert.ok(verified.body.includes('Email verified')&&verified.body.includes('href="/sign-in"'))
+ assert.ok(!verified.cookie)
+ const first=await member({...data,action:'login'})
  assert.equal(first.code,200)
  assert.ok(first.cookie.startsWith('__Host-uhf='))
- assert.equal((await member(data)).code,409)
  assert.equal((await member({...apply,consent:''},first.cookie)).code,400)
  const result=JSON.parse((await member(apply,first.cookie)).body)
  assert.equal(result.application.status,'new')
  assert.equal(JSON.parse((await member(apply,first.cookie)).body).application.ref,result.application.ref)
- const other=await member({...data,email:'other@example.invalid'})
+ const other=await signupVerified({...data,email:'other@example.invalid'})
  assert.equal(JSON.parse((await member(null,other.cookie)).body).application,null)
  assert.equal((await member({action:'logout'},first.cookie)).code,200)
  assert.equal(JSON.parse((await member(null,first.cookie)).body).user,null)
@@ -142,4 +167,172 @@ test('Every language has 20 pages and 13 hreflang references with no private URL
  }
  assert.equal(titles.size,240)
  s.emit('close')
+})
+test('Google sign-in: unconfigured 503, state/PKCE redirect, mocked callback creates session once',async()=>{
+ const email='google-'+randomUUID()+'@example.invalid'
+ let profile={sub:'google-sub-1',email,email_verified:true,name:'Google Volunteer',picture:'https://lh3.googleusercontent.com/photo.jpg'}
+ const calls=[]
+ const fetchMock=async(url,opts={})=>{
+  calls.push([url,opts])
+  if(url==='https://oauth2.googleapis.com/token'){
+   const body=new URLSearchParams(opts.body)
+   assert.equal(body.get('grant_type'),'authorization_code')
+   assert.equal(body.get('client_id'),'dummy-client-id')
+   assert.equal(body.get('client_secret'),'dummy-client-secret')
+   assert.equal(body.get('redirect_uri'),origin+'/auth/google/callback')
+   assert.ok(body.get('code_verifier')?.length>=43)
+   return {ok:true,json:async()=>({access_token:'dummy-access-token'})}
+  }
+  assert.equal(url,'https://openidconnect.googleapis.com/v1/userinfo')
+  assert.equal(opts.headers.Authorization,'Bearer dummy-access-token')
+  return {ok:true,json:async()=>profile}
+ }
+ const env={GOOGLE_CLIENT_ID:'dummy-client-id',GOOGLE_CLIENT_SECRET:'dummy-client-secret'}
+ const s=await testApp(':memory:',{env,fetch:fetchMock})
+ const bare=await testApp(':memory:',{env:{}})
+ try{
+  const unconfigured=await invoke(bare,'/auth/google')
+  assert.equal(unconfigured.code,503)
+  assert.ok(unconfigured.body.includes('Google sign-in is not available yet'))
+  assert.equal((await invoke(bare,'/auth/google/callback?code=x&state=y')).code,503)
+  // Auth pages show the unified card.
+  for(const page of ['/sign-in','/sign-up','/ur/sign-in']){
+   const {code,body}=await invoke(s,page)
+   assert.equal(code,200,page)
+   assert.ok(body.includes('class="auth-tabs"')&&body.includes('href="/auth/google'),page)
+   assert.ok(body.includes('id="auth" action="/api/member"'),page)
+  }
+  async function googleFlow(path='/auth/google?next=volunteer'){
+   const start=await invoke(s,path)
+   assert.equal(start.code,302)
+   const auth=new URL(start.headers.Location)
+   assert.equal(auth.origin+auth.pathname,'https://accounts.google.com/o/oauth2/v2/auth')
+   assert.equal(auth.searchParams.get('client_id'),'dummy-client-id')
+   assert.equal(auth.searchParams.get('redirect_uri'),origin+'/auth/google/callback')
+   assert.equal(auth.searchParams.get('response_type'),'code')
+   assert.equal(auth.searchParams.get('scope'),'openid email profile')
+   assert.equal(auth.searchParams.get('code_challenge_method'),'S256')
+   assert.ok(auth.searchParams.get('code_challenge')?.length>=43)
+   const state=auth.searchParams.get('state')
+   assert.match(state,/^[0-9a-f]{64}$/)
+   const oauth=start.cookies.find(c=>c.startsWith('__Host-uhf-oauth=')).split(';')[0]
+   return {state,oauth}
+  }
+  const first=await googleFlow()
+  // Wrong browser cookie cannot consume the state.
+  const wrong=await invoke(s,'/auth/google/callback?code=dummy&state='+first.state,null,null,origin,'__Host-uhf-oauth='+randomUUID())
+  assert.equal(wrong.code,303)
+  assert.ok(wrong.headers.Location.includes('/sign-in?error=google'))
+  const done=await invoke(s,'/auth/google/callback?code=dummy-code&state='+first.state,null,null,origin,first.oauth)
+  assert.equal(done.code,303,done.body)
+  assert.equal(done.headers.Location,'/volunteer')
+  assert.ok(done.cookie?.startsWith('__Host-uhf='))
+  const me=JSON.parse((await invoke(s,'/api/member',null,null,origin,done.cookie)).body)
+  assert.equal(me.user.email,email)
+  assert.equal(me.user.name,'Google Volunteer')
+  assert.equal(me.user.verified,true)
+  assert.equal(me.user.photo,'https://lh3.googleusercontent.com/photo.jpg')
+  assert.ok(me.user.memberSince>0)
+  const profileApi=JSON.parse((await invoke(s,'/api/profile',null,null,origin,done.cookie)).body)
+  assert.equal(profileApi.user.photo,'https://lh3.googleusercontent.com/photo.jpg')
+  // State is single-use.
+  const replay=await invoke(s,'/auth/google/callback?code=dummy-code&state='+first.state,null,null,origin,first.oauth)
+  assert.equal(replay.code,303)
+  assert.ok(replay.headers.Location.includes('/sign-in?error=google'))
+  assert.ok(!replay.cookie)
+  // Google-created account has no usable password login.
+  assert.equal((await invoke(s,'/api/member',{action:'login',email,password:randomUUID()})).code,401)
+  // Second Google sign-in finds the same member and lands on /account.
+  const second=await googleFlow('/auth/google')
+  const again=await invoke(s,'/auth/google/callback?code=dummy-code&state='+second.state,null,null,origin,second.oauth)
+  assert.equal(again.headers.Location,'/account')
+  assert.equal(JSON.parse((await invoke(s,'/api/member',null,null,origin,again.cookie)).body).user.email,email)
+  // Unverified Google email is rejected without a session.
+  profile={sub:'google-sub-2',email:'unverified@example.invalid',email_verified:false,name:'Unverified'}
+  const third=await googleFlow('/auth/google')
+  const rejected=await invoke(s,'/auth/google/callback?code=dummy-code&state='+third.state,null,null,origin,third.oauth)
+  assert.equal(rejected.code,303)
+  assert.ok(rejected.headers.Location.includes('/sign-in?error=google'))
+  assert.ok(!rejected.cookie)
+  assert.ok(calls.length>=6)
+ }finally{s.emit('close');bare.emit('close')}
+})
+
+test('Email verification, resend, lockout, generic errors, headers and CSRF',async()=>{
+ const sentMail=[]
+ const mailer=async m=>{sentMail.push(m)}
+ const s=await testApp(':memory:',{mailer})
+ const bare=await testApp(':memory:',{mailer:null})
+ const expired=await testApp(':memory:',{mailer,emailVerifyTtlMs:-1000})
+ try{
+  const data={action:'signup',name:'Verify Me',email:'verify-'+randomUUID()+'@example.invalid',password:randomUUID()}
+  assert.equal((await invoke(s,'/api/member',{...data,password:'password1234'})).code,400)
+  assert.equal((await invoke(s,'/api/member',data,null,'https://evil.invalid')).code,403)
+  assert.equal((await invoke(s,'/api/member',{action:'resend-verification',email:data.email},null,'https://evil.invalid')).code,403)
+  const signup=await invoke(s,'/api/member',data)
+  assert.equal(signup.code,200,signup.body)
+  const signupBody=JSON.parse(signup.body)
+  assert.equal(signupBody.verificationRequired,true)
+  assert.equal(signupBody.emailSent,true)
+  assert.ok(!signup.cookie)
+  assert.equal(sentMail.length,1)
+  assert.ok(sentMail[0].html.includes('Verify my email'))
+  const firstToken=sentMail[0].text.match(/token=([0-9a-f]{64})/)[1]
+  assert.ok(!signup.body.includes(firstToken))
+  const blocked=await invoke(s,'/api/member',{...data,action:'login'})
+  assert.equal(blocked.code,403)
+  assert.equal(JSON.parse(blocked.body).error,'unverified')
+  const resend=await invoke(s,'/api/member',{action:'resend-verification',email:data.email})
+  assert.equal(resend.code,200)
+  assert.equal(sentMail.length,2)
+  const secondToken=sentMail[1].text.match(/token=([0-9a-f]{64})/)[1]
+  assert.notEqual(secondToken,firstToken)
+  assert.equal((await invoke(s,'/verify-email?token='+firstToken)).code,400)
+  const unknownResend=await invoke(s,'/api/member',{action:'resend-verification',email:'nobody-'+randomUUID()+'@example.invalid'})
+  assert.equal(unknownResend.code,200)
+  assert.equal(unknownResend.body,resend.body)
+  assert.equal(sentMail.length,2)
+  assert.equal((await invoke(s,'/verify-email?token=bad')).code,400)
+  const ok=await invoke(s,'/verify-email?token='+secondToken)
+  assert.equal(ok.code,200)
+  assert.ok(ok.body.includes('Email verified'))
+  assert.equal((await invoke(s,'/verify-email?token='+secondToken)).code,400)
+  const login=await invoke(s,'/api/member',{...data,action:'login'})
+  assert.equal(login.code,200,login.body)
+  const me=JSON.parse((await invoke(s,'/api/profile',null,null,origin,login.cookie)).body)
+  assert.equal(me.user.name,'Verify Me')
+  assert.equal(me.user.email,data.email)
+  assert.equal(me.user.verified,true)
+  assert.equal(me.user.photo,null)
+  assert.ok(me.user.memberSince>0)
+  const account=await invoke(s,'/account')
+  assert.ok(account.body.includes('profile-card')&&account.body.includes('data-member-since')&&account.body.includes('verified-badge'))
+  const urAccount=await invoke(s,'/ur/account')
+  assert.ok(urAccount.body.includes('تصدیق شدہ'))
+  const wrongPass=await invoke(s,'/api/member',{action:'login',email:data.email,password:randomUUID()})
+  const unknownUser=await invoke(s,'/api/member',{action:'login',email:'ghost-'+randomUUID()+'@example.invalid',password:randomUUID()})
+  assert.equal(wrongPass.code,401)
+  assert.equal(unknownUser.code,401)
+  assert.equal(unknownUser.body,wrongPass.body)
+  for(let i=0;i<4;i++)assert.equal((await invoke(s,'/api/member',{action:'login',email:data.email,password:randomUUID()})).code,401)
+  assert.equal((await invoke(s,'/api/member',{...data,action:'login'})).code,429)
+  const page=await invoke(s,'/sign-in')
+  assert.equal(page.code,200)
+  assert.ok(page.headers['Content-Security-Policy'].includes("default-src 'self'"))
+  assert.ok(page.headers['Content-Security-Policy'].includes("frame-ancestors 'none'"))
+  assert.equal(page.headers['X-Content-Type-Options'],'nosniff')
+  assert.equal(page.headers['X-Frame-Options'],'DENY')
+  assert.ok(page.headers['Strict-Transport-Security'].includes('max-age='))
+  assert.ok(page.headers['Permissions-Policy'].includes('camera=()'))
+  assert.ok(page.headers['Referrer-Policy'])
+  const noSmtp=await invoke(bare,'/api/member',{...data,email:'nosmtp-'+randomUUID()+'@example.invalid'})
+  assert.equal(noSmtp.code,200)
+  assert.equal(JSON.parse(noSmtp.body).emailSent,false)
+  assert.ok(JSON.parse(noSmtp.body).message.includes('could not send'))
+  assert.ok(!/[0-9a-f]{64}/.test(noSmtp.body))
+  const expData={...data,email:'expired-'+randomUUID()+'@example.invalid'}
+  assert.equal((await invoke(expired,'/api/member',expData)).code,200)
+  const expToken=sentMail.at(-1).text.match(/token=([0-9a-f]{64})/)[1]
+  assert.equal((await invoke(expired,'/verify-email?token='+expToken)).code,400)
+ }finally{s.emit('close');bare.emit('close');expired.emit('close')}
 })
