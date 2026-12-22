@@ -12,6 +12,6 @@
   },
   "dependencies": {
     "mysql2": "^3.27.0",
-    "nodemailer": "^10.6.10"
+    "nodemailer": "^10.6.11"
   }
 }
