@@ -286,3 +286,10 @@ html[lang=ur] .intro :is(h1,h2){font-size:2rem;line-height:1.87}
 .profile-email{margin:0 0 4px;word-break:break-all}
 .verified-badge{display:inline-block;background:#0a7ea4;color:#fff;font-size:12px;font-weight:700;border-radius:999px;padding:2px 10px;vertical-align:middle;white-space:nowrap}
 .profile-since{margin:0;color:#567;font-size:14px}
+
+.pw-wrap{position:relative;display:block}
+.pw-wrap input{padding-inline-end:52px}
+.pw-eye{position:absolute;inset-inline-end:6px;top:50%;transform:translateY(-50%);display:flex;align-items:center;justify-content:center;width:42px;height:42px;padding:0;border:0;border-radius:9px;background:transparent;color:#56708a;cursor:pointer}
+.pw-eye:hover{color:var(--ink);background:var(--wash)}
+.pw-eye:focus-visible{outline:3px solid #64cadd;outline-offset:1px}
+.pw-eye svg{width:22px;height:22px;pointer-events:none}

@@ -35,7 +35,33 @@ if(location.search||location.hash)for(const a of all('.langs a')){a.search=locat
 if(suffix)for(const a of all('[data-auth-switch],.guest a'))a.search=suffix
 const google=q('[data-google]')
 if(google&&vol){const u=new URL(google.href);u.searchParams.set('next','volunteer');google.href=u.pathname+u.search}
+
+// Show/hide eye toggle on every password field.
+const eyeText={en:['Show password','Hide password'],ar:['إظهار كلمة المرور','إخفاء كلمة المرور'],bn:['পাসওয়ার্ড দেখান','পাসওয়ার্ড লুকান'],da:['Vis adgangskode','Skjul adgangskode'],de:['Passwort anzeigen','Passwort ausblenden'],es:['Mostrar contraseña','Ocultar contraseña'],fr:['Afficher le mot de passe','Masquer le mot de passe'],nb:['Vis passord','Skjul passord'],nl:['Wachtwoord tonen','Wachtwoord verbergen'],sv:['Visa lösenord','Dölj lösenord'],tr:['Şifreyi göster','Şifreyi gizle'],ur:['پاس ورڈ دکھائیں','پاس ورڈ چھپائیں']}
+const eyeSvg='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>'
+const eyeOffSvg='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a13.2 13.2 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.5 13.5 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>'
+function addEyeToggles(scope,labels){
+ for(const input of scope.querySelectorAll('input[type="password"]')){
+  if(input.closest('.pw-wrap'))continue
+  const wrap=document.createElement('span');wrap.className='pw-wrap'
+  input.before(wrap);wrap.append(input)
+  const btn=document.createElement('button')
+  btn.type='button';btn.className='pw-eye';btn.innerHTML=eyeSvg
+  btn.setAttribute('aria-label',labels[0]);btn.setAttribute('aria-pressed','false')
+  btn.addEventListener('click',()=>{
+   const show=input.type==='password'
+   input.type=show?'text':'password'
+   btn.innerHTML=show?eyeOffSvg:eyeSvg
+   btn.setAttribute('aria-label',show?labels[1]:labels[0])
+   btn.setAttribute('aria-pressed',String(show))
+   input.focus({preventScroll:true})
+  })
+  wrap.append(btn)
+ }
+}
+
 const form=q('#enquiry'),auth=q('#auth')
+addEyeToggles(document,eyeText[document.documentElement.lang]||eyeText.en)
 if(auth&&auth.querySelector('input[name="action"]')?.value==='login'){
  const forgotText={en:'Forgot password?',ar:'هل نسيت كلمة المرور؟',bn:'পাসওয়ার্ড ভুলে গেছেন?',da:'Glemt adgangskode?',de:'Passwort vergessen?',es:'¿Olvidó su contraseña?',fr:'Mot de passe oublié ?',nb:'Glemt passord?',nl:'Wachtwoord vergeten?',sv:'Glömt lösenord?',tr:'Şifrenizi mi unuttunuz?',ur:'پاس ورڈ بھول گئے؟'}
  const lang=document.documentElement.lang||'en'
@@ -43,7 +69,7 @@ if(auth&&auth.querySelector('input[name="action"]')?.value==='login'){
  a.id='forgot-password';a.className='textlink'
  a.href='/forgot-password'+(lang!=='en'?'?lang='+lang:'')
  a.textContent=forgotText[lang]||forgotText.en
- auth.querySelector('button').before(a)
+ auth.querySelector('button.btn').before(a)
 }
 if(auth&&params.get('error')==='google')auth.querySelector('output').textContent=error
 if(form){
@@ -82,7 +108,7 @@ async function init(){
   if(auth){
    const a=document.createElement('a')
    a.href='/signin-with-chatgpt?return_to='+encodeURIComponent(location.pathname+location.search)
-   a.target='_top';a.className='btn dark';a.textContent=auth.querySelector('button').textContent+' · ChatGPT'
+   a.target='_top';a.className='btn dark';a.textContent=auth.querySelector('button.btn').textContent+' · ChatGPT'
    auth.replaceChildren(a)
   }
   return
@@ -116,7 +142,7 @@ function showResend(out,email){
 for(const f of [auth,form].filter(Boolean)){
  f.addEventListener('submit',async e=>{
   e.preventDefault()
-  const out=f.querySelector('output'),button=f.querySelector('button')
+  const out=f.querySelector('output'),button=f.querySelector('button.btn')
   if(button.disabled)return
   button.disabled=true
   out.textContent=wait

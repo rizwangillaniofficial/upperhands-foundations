@@ -375,7 +375,8 @@ test('Forgot/reset password, sign-in alerts, welcome mail and localized reset pa
   assert.equal((await invoke(s,'/api/member',{action:'reset-password',token,password:'password1234'})).code,400)
   const same=await invoke(s,'/api/member',{action:'reset-password',token,password:data.password})
   assert.equal(same.code,400);assert.equal(JSON.parse(same.body).error,'same-password')
-  const done=await invoke(s,'/api/member',{action:'reset-password',token,password:newPassword})
+  // Mail clients may upper-case the link or append punctuation; token still works.
+  const done=await invoke(s,'/api/member',{action:'reset-password',token:token.toUpperCase()+'.',password:newPassword})
   assert.equal(done.code,200,done.body)
   assert.equal(done.cookie,'__Host-uhf=','no auto-login after reset')
   assert.ok(sentMail.some(m=>m.subject.includes('password was changed')),'password-changed notification')
@@ -404,11 +405,17 @@ test('Forgot/reset password, sign-in alerts, welcome mail and localized reset pa
   assert.equal(resetPage.code,200)
   assert.ok(resetPage.body.includes('Neues Passwort wählen')&&resetPage.body.includes('/reset.js'))
   assert.ok(!resetPage.body.includes(token),'token not embedded in page')
-  assert.equal((await invoke(s,'/reset.js')).code,200)
+  const resetJs=await invoke(s,'/reset.js')
+  assert.equal(resetJs.code,200)
+  assert.ok(resetJs.body.includes('pw-eye')&&resetJs.body.includes('sessionStorage'),'eye toggle + reload-safe token')
+  assert.ok(resetPage.body.includes('Passwort anzeigen'),'localized show-password label')
+  const styleCss=await invoke(s,'/style.css')
+  assert.ok(styleCss.body.includes('.pw-eye'),'eye toggle styles')
   const signIn=await invoke(s,'/sign-in')
   assert.equal(signIn.headers['Cache-Control'],'no-store')
   const siteJs=await invoke(s,'/site.js')
   assert.ok(siteJs.body.includes('forgot-password')&&siteJs.body.includes('پاس ورڈ بھول گئے؟'))
+  assert.ok(siteJs.body.includes('pw-eye')&&siteJs.body.includes('پاس ورڈ دکھائیں'),'eye toggle on auth pages, localized')
   // A failing alert email never breaks sign-in.
   const flakyData={...data,email:'flaky-'+randomUUID()+'@example.invalid'}
   assert.equal((await invoke(flaky,'/api/member',flakyData)).code,200)
