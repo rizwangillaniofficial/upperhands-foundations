@@ -14,6 +14,7 @@ export function createMailer(env=process.env){
    transport=nodemailer.createTransport({
     host:SMTP_HOST,port,secure:port===465,
     auth:{user:SMTP_USER,pass:SMTP_PASS},
+    requireTLS:port===587,tls:{minVersion:'TLSv1.2'},
     connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000
    })
   }

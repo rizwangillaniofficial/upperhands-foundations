@@ -36,6 +36,15 @@ if(suffix)for(const a of all('[data-auth-switch],.guest a'))a.search=suffix
 const google=q('[data-google]')
 if(google&&vol){const u=new URL(google.href);u.searchParams.set('next','volunteer');google.href=u.pathname+u.search}
 const form=q('#enquiry'),auth=q('#auth')
+if(auth&&auth.querySelector('input[name="action"]')?.value==='login'){
+ const forgotText={en:'Forgot password?',ar:'هل نسيت كلمة المرور؟',bn:'পাসওয়ার্ড ভুলে গেছেন?',da:'Glemt adgangskode?',de:'Passwort vergessen?',es:'¿Olvidó su contraseña?',fr:'Mot de passe oublié ?',nb:'Glemt passord?',nl:'Wachtwoord vergeten?',sv:'Glömt lösenord?',tr:'Şifrenizi mi unuttunuz?',ur:'پاس ورڈ بھول گئے؟'}
+ const lang=document.documentElement.lang||'en'
+ const a=document.createElement('a')
+ a.id='forgot-password';a.className='textlink'
+ a.href='/forgot-password'+(lang!=='en'?'?lang='+lang:'')
+ a.textContent=forgotText[lang]||forgotText.en
+ auth.querySelector('button').before(a)
+}
 if(auth&&params.get('error')==='google')auth.querySelector('output').textContent=error
 if(form){
  for(const [key,par] of [['cause','cause'],['kind','type']]){

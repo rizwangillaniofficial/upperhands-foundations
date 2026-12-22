@@ -336,3 +336,117 @@ test('Email verification, resend, lockout, generic errors, headers and CSRF',asy
   assert.equal((await invoke(expired,'/verify-email?token='+expToken)).code,400)
  }finally{s.emit('close');bare.emit('close');expired.emit('close')}
 })
+
+test('Forgot/reset password, sign-in alerts, welcome mail and localized reset pages',async()=>{
+ const sentMail=[]
+ const mailer=async m=>{sentMail.push(m)}
+ const s=await testApp(':memory:',{mailer})
+ const expired=await testApp(':memory:',{mailer,passwordResetTtlMs:-1000})
+ const flakyMail=[]
+ const flaky=await testApp(':memory:',{mailer:async m=>{if(m.subject.includes('New sign-in'))throw Error('smtp down');flakyMail.push(m)}})
+ try{
+  const data={action:'signup',name:'Reset Me',email:'reset-'+randomUUID()+'@example.invalid',password:randomUUID()}
+  assert.equal((await invoke(s,'/api/member',data)).code,200)
+  const verifyToken=sentMail.find(m=>m.subject.startsWith('Verify')).text.match(/token=([0-9a-f]{64})/)[1]
+  assert.equal((await invoke(s,'/verify-email?token='+verifyToken)).code,200)
+  const welcome=sentMail.find(m=>m.subject.startsWith('Welcome'))
+  assert.ok(welcome&&welcome.to===data.email,'welcome email after verification')
+  const login=await invoke(s,'/api/member',{...data,action:'login'})
+  assert.equal(login.code,200,login.body)
+  const alert=sentMail.find(m=>m.subject.startsWith('New sign-in'))
+  assert.ok(alert&&alert.to===data.email,'sign-in alert email')
+  assert.ok(alert.text.includes('Pakistan time')&&alert.text.includes(origin+'/forgot-password'))
+  assert.ok(alert.text.includes('email and password'))
+  // Forgot: identical generic response whether or not the account exists.
+  const unknown=await invoke(s,'/api/member',{action:'forgot-password',email:'ghost-'+randomUUID()+'@example.invalid'})
+  const known=await invoke(s,'/api/member',{action:'forgot-password',email:data.email})
+  assert.equal(unknown.code,200);assert.equal(known.code,200)
+  assert.equal(unknown.body,known.body)
+  const resetMail=sentMail.filter(m=>m.subject.startsWith('Reset your')).at(-1)
+  assert.ok(resetMail&&resetMail.html.includes('Choose a new password'))
+  const firstToken=resetMail.text.match(/token=([0-9a-f]{64})/)[1]
+  assert.ok(!known.body.includes(firstToken))
+  // A second request replaces the token; the first link is dead.
+  assert.equal((await invoke(s,'/api/member',{action:'forgot-password',email:data.email})).code,200)
+  const token=sentMail.filter(m=>m.subject.startsWith('Reset your')).at(-1).text.match(/token=([0-9a-f]{64})/)[1]
+  assert.notEqual(token,firstToken)
+  const newPassword=randomUUID()
+  assert.equal((await invoke(s,'/api/member',{action:'reset-password',token:firstToken,password:newPassword})).code,400)
+  assert.equal((await invoke(s,'/api/member',{action:'reset-password',token,password:'password1234'})).code,400)
+  const same=await invoke(s,'/api/member',{action:'reset-password',token,password:data.password})
+  assert.equal(same.code,400);assert.equal(JSON.parse(same.body).error,'same-password')
+  const done=await invoke(s,'/api/member',{action:'reset-password',token,password:newPassword})
+  assert.equal(done.code,200,done.body)
+  assert.equal(done.cookie,'__Host-uhf=','no auto-login after reset')
+  assert.ok(sentMail.some(m=>m.subject.includes('password was changed')),'password-changed notification')
+  // Token single-use, old sessions invalidated, old password dead.
+  assert.equal((await invoke(s,'/api/member',{action:'reset-password',token,password:randomUUID()})).code,400)
+  assert.equal(JSON.parse((await invoke(s,'/api/member',null,null,origin,login.cookie)).body).user,null)
+  assert.equal((await invoke(s,'/api/member',{...data,action:'login'})).code,401)
+  const back=await invoke(s,'/api/member',{action:'login',email:data.email,password:newPassword})
+  assert.equal(back.code,200,back.body)
+  assert.equal(sentMail.filter(m=>m.subject.startsWith('New sign-in')).length,2)
+  // Expired reset token is rejected.
+  const expData={...data,email:'reset-exp-'+randomUUID()+'@example.invalid'}
+  assert.equal((await invoke(expired,'/api/member',expData)).code,200)
+  assert.equal((await invoke(expired,'/api/member',{action:'forgot-password',email:expData.email})).code,200)
+  const expToken=sentMail.filter(m=>m.subject.startsWith('Reset your')).at(-1).text.match(/token=([0-9a-f]{64})/)[1]
+  const expReset=await invoke(expired,'/api/member',{action:'reset-password',token:expToken,password:randomUUID()})
+  assert.equal(expReset.code,400)
+  assert.equal(JSON.parse(expReset.body).error,'invalid-token')
+  // Localized forgot/reset pages + client script + protective headers.
+  const forgotPage=await invoke(s,'/forgot-password?lang=ur')
+  assert.equal(forgotPage.code,200)
+  assert.ok(forgotPage.body.includes('پاس ورڈ بھول گئے؟')&&forgotPage.body.includes('dir="rtl"'))
+  assert.equal(forgotPage.headers['Referrer-Policy'],'no-referrer')
+  assert.equal(forgotPage.headers['Cache-Control'],'no-store')
+  const resetPage=await invoke(s,'/reset-password?lang=de&token='+token)
+  assert.equal(resetPage.code,200)
+  assert.ok(resetPage.body.includes('Neues Passwort wählen')&&resetPage.body.includes('/reset.js'))
+  assert.ok(!resetPage.body.includes(token),'token not embedded in page')
+  assert.equal((await invoke(s,'/reset.js')).code,200)
+  const signIn=await invoke(s,'/sign-in')
+  assert.equal(signIn.headers['Cache-Control'],'no-store')
+  const siteJs=await invoke(s,'/site.js')
+  assert.ok(siteJs.body.includes('forgot-password')&&siteJs.body.includes('پاس ورڈ بھول گئے؟'))
+  // A failing alert email never breaks sign-in.
+  const flakyData={...data,email:'flaky-'+randomUUID()+'@example.invalid'}
+  assert.equal((await invoke(flaky,'/api/member',flakyData)).code,200)
+  const flakyToken=flakyMail.find(m=>m.subject.startsWith('Verify')).text.match(/token=([0-9a-f]{64})/)[1]
+  assert.equal((await invoke(flaky,'/verify-email?token='+flakyToken)).code,200)
+  assert.equal((await invoke(flaky,'/api/member',{...flakyData,action:'login'})).code,200)
+ }finally{s.emit('close');expired.emit('close');flaky.emit('close')}
+})
+
+test('Google welcome/alert emails and Google identity binding',async()=>{
+ const sentMail=[]
+ const email='google-sec-'+randomUUID()+'@example.invalid'
+ let profile={sub:'sub-original',email,email_verified:true,name:'Google Sec'}
+ const fetchMock=async(url)=>{
+  if(url==='https://oauth2.googleapis.com/token')return {ok:true,json:async()=>({access_token:'dummy'})}
+  return {ok:true,json:async()=>profile}
+ }
+ const s=await testApp(':memory:',{env:{GOOGLE_CLIENT_ID:'dummy-client-id',GOOGLE_CLIENT_SECRET:'dummy-client-secret'},fetch:fetchMock,mailer:async m=>{sentMail.push(m)}})
+ try{
+  async function googleLogin(){
+   const start=await invoke(s,'/auth/google')
+   const state=new URL(start.headers.Location).searchParams.get('state')
+   const oauth=start.cookies.find(c=>c.startsWith('__Host-uhf-oauth=')).split(';')[0]
+   return invoke(s,'/auth/google/callback?code=dummy&state='+state,null,null,origin,oauth)
+  }
+  const first=await googleLogin()
+  assert.equal(first.headers.Location,'/account')
+  assert.ok(sentMail.some(m=>m.subject.startsWith('Welcome')&&m.to===email),'welcome on first Google sign-up')
+  assert.ok(!sentMail.some(m=>m.subject.startsWith('New sign-in')),'no duplicate alert with welcome')
+  const second=await googleLogin()
+  assert.equal(second.headers.Location,'/account')
+  const alert=sentMail.find(m=>m.subject.startsWith('New sign-in'))
+  assert.ok(alert&&alert.text.includes('Google')&&alert.text.includes('Pakistan time'),'Google sign-in alert')
+  // A different Google identity presenting the same email is rejected.
+  profile={sub:'sub-attacker',email,email_verified:true,name:'Attacker'}
+  const hijack=await googleLogin()
+  assert.equal(hijack.code,303)
+  assert.ok(hijack.headers.Location.includes('/sign-in?error=google'))
+  assert.ok(!hijack.cookie)
+ }finally{s.emit('close')}
+})

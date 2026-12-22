@@ -6,12 +6,13 @@ export async function connect(url){
  for(const sql of readFileSync(new URL('./mysql.sql',import.meta.url),'utf8').split(';').filter(s=>s.trim()))await pool.query(sql)
  // Idempotent migrations for databases created before email verification.
  // Existing members are grandfathered as verified (DEFAULT 1).
- for(const [column,definition] of [['email_verified','TINYINT NOT NULL DEFAULT 1'],['photo','VARCHAR(500)']]){
+ for(const [column,definition] of [['email_verified','TINYINT NOT NULL DEFAULT 1'],['photo','VARCHAR(500)'],['google_sub','VARCHAR(255)']]){
   try{
    const [rows]=await pool.query('SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?',['members',column])
    if(!rows[0].n)await pool.query('ALTER TABLE members ADD COLUMN '+column+' '+definition)
   }catch{try{await pool.query('ALTER TABLE members ADD COLUMN '+column+' '+definition)}catch{}}
  }
+ try{await pool.query('CREATE UNIQUE INDEX members_google_sub ON members(google_sub)')}catch{}
  async function transaction(fn){
   const c=await pool.getConnection()
   try{await c.beginTransaction();const v=await fn(c);await c.commit();return v}

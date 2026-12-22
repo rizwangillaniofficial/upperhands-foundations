@@ -57,6 +57,8 @@ export function application(dbPath,pass,origin,mysql,options={}){
   res.setHeader('Referrer-Policy','strict-origin-when-cross-origin')
   res.setHeader('X-Frame-Options','DENY')
   res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=(), payment=()')
+  res.setHeader('Cross-Origin-Opener-Policy','same-origin')
+  res.setHeader('Cross-Origin-Resource-Policy','same-origin')
   res.setHeader('Strict-Transport-Security','max-age=31536000; includeSubDomains')
   // No inline scripts/styles on the site; Google profile photos need https: images.
   res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: data:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
@@ -65,11 +67,12 @@ export function application(dbPath,pass,origin,mysql,options={}){
    const url=new URL(req.url,origin),p=url.pathname
    if((p==='/api/member'||p==='/api/profile')&&req.method==='GET')return await member(req,res,send)
    if(p==='/verify-email'&&req.method==='GET')return await member.verify(req,res,send,url)
+   if((p==='/forgot-password'||p==='/reset-password')&&req.method==='GET')return await member.resetPage(req,res,send,url)
    if((p==='/auth/google'||p==='/auth/google/callback')&&req.method==='GET')return await member.google(req,res,send,url)
    const admin=p==='/admin'
    if(admin){
     res.setHeader('X-Robots-Tag','noindex, nofollow')
-    const adminIp=String(req.headers['x-forwarded-for']||'').split(',')[0].trim()||req.socket?.remoteAddress||'unknown'
+    const adminIp=String(req.headers['x-forwarded-for']||'').split(',').map(x=>x.trim()).filter(Boolean).at(-1)||req.socket?.remoteAddress||'unknown'
     const adminItem=adminFailures.get(adminIp)
     if(adminItem&&adminItem.lockedUntil>Date.now())return send(429,'Too many attempts. Please try again later.')
     if(!timingSafeEqual(hash(req.headers.authorization||''),expected)){
@@ -109,7 +112,7 @@ export function application(dbPath,pass,origin,mysql,options={}){
    const file=files.get(clean)
    if(!file)return send(404,'Page not found. <a href="/">Upper Hands Foundation</a>',types['.html'])
    if(clean!==p){res.writeHead(301,{Location:clean+url.search});return res.end()}
-   res.setHeader('Cache-Control',extname(file)==='.html'?'no-cache':'public, max-age=86400')
+   res.setHeader('Cache-Control',/(^|\/)(sign-in|sign-up|account|volunteer)$/.test(clean)?'no-store':extname(file)==='.html'?'no-cache':'public, max-age=86400')
    return send(200,readFileSync(file),types[extname(file)])
   }catch{return send(500,'Unable to complete request')}
  })
