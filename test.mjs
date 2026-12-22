@@ -1,4 +1,9 @@
 import {application} from './server.js'
+import {connect} from './mysql.mjs'
+async function testApp(file){
+ const mysql=process.env.UHF_MYSQL_TEST==='1'?await connect('mysql://testapp:disposable_local_only@127.0.0.1:3306/uhf_ci'):null
+ return application(file,pass,origin,mysql)
+}
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
@@ -17,7 +22,7 @@ function invoke(server,url,body,authorization,from=origin,cookie){
  })
 }
 test('Pages, language alternatives, site links and SEO',async()=>{
- const s=application(':memory:',pass,origin)
+ const s=await testApp(':memory:',pass,origin)
  const urls=[...readFileSync('public/sitemap.xml','utf8').matchAll(/<loc>([^<]+)<\/loc>/g)].map(x=>new URL(x[1]).pathname)
  assert.equal(new Set(urls).size,204)
  const links=new Set()
@@ -36,7 +41,7 @@ test('Pages, language alternatives, site links and SEO',async()=>{
 })
 test('Enquiries, inbox access, retained messages after restart and review',async()=>{
  const d=mkdtempSync(join(tmpdir(),'uhf-')),db=join(d,'qa.db')
- let s=application(db,pass,origin)
+ let s=await testApp(db,pass,origin)
  try{
  const url='/api/enquiries'
  const data={kind:'question',name:'QA test',email:'x@example.invalid',cause:'general',lang:'ur',message:'خدمت <b>test</b>',consent:'on'}
@@ -49,7 +54,7 @@ test('Enquiries, inbox access, retained messages after restart and review',async
  assert.equal(r.code,201,r.body);ref=JSON.parse(r.body).ref
  }
  assert.equal((await invoke(s,url,data)).code,429)
- s.emit('close');s=application(db,pass,origin)
+ s.emit('close');s=await testApp(db)
  assert.equal((await invoke(s,'/admin',null,'wrong')).code,401)
  const inbox=await invoke(s,'/admin',null,auth)
  assert.equal(inbox.code,200)
@@ -59,7 +64,7 @@ test('Enquiries, inbox access, retained messages after restart and review',async
  }finally{s.emit('close');rmSync(d,{force:true,recursive:true})}
 })
 test('Founder identity, Facebook links, archive and bilingual metadata',async()=>{
- const app=application(':memory:',pass,origin)
+ const app=await testApp(':memory:',pass,origin)
  for(const lang of ['en','ur']){
   const prefix=lang==='ur'?'/ur':''
   const page=prefix+'/about/founder'
@@ -87,7 +92,7 @@ test('Founder identity, Facebook links, archive and bilingual metadata',async()=
 })
 test('Volunteer account, persistence, isolation, duplicate protection and sign-out',async()=>{
  const d=mkdtempSync(join(tmpdir(),'uhf-')),db=join(d,'qa.db')
- let s=application(db,pass,origin)
+ let s=await testApp(db,pass,origin)
  const member=(body,cookie)=>invoke(s,'/api/member',body,null,origin,cookie)
  const data={action:'signup',name:'QA Volunteer',email:'volunteer@example.invalid',password:randomUUID()}
  const apply={action:'volunteer',city:'Lahore',cause:'general',lang:'ar',message:'Training on Saturdays',consent:'on'}
@@ -106,7 +111,7 @@ test('Volunteer account, persistence, isolation, duplicate protection and sign-o
  assert.equal(JSON.parse((await member(null,other.cookie)).body).application,null)
  assert.equal((await member({action:'logout'},first.cookie)).code,200)
  assert.equal(JSON.parse((await member(null,first.cookie)).body).user,null)
- s.emit('close');s=application(db,pass,origin)
+ s.emit('close');s=await testApp(db)
  const ref=result.application.ref
  assert.ok((await invoke(s,'/admin',null,auth)).body.includes('Training on Saturdays'))
  assert.equal((await invoke(s,'/admin','ref='+ref+'&status=reviewed',auth)).code,303)
@@ -117,7 +122,7 @@ test('Volunteer account, persistence, isolation, duplicate protection and sign-o
  }finally{s.emit('close');rmSync(d,{force:true,recursive:true})}
 })
 test('Every language has 20 pages and 13 hreflang references with no private URLs in sitemap',async()=>{
- const s=application(':memory:',pass,origin)
+ const s=await testApp(':memory:',pass,origin)
  const urls=readFileSync('public/sitemap.xml','utf8')
  const titles=new Set()
  for(const lang of 'en ar bn da nl fr de nb es sv tr ur'.split(' ')){

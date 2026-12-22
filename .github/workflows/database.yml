@@ -1,0 +1,34 @@
+name: Foundation MySQL checks
+on:
+  push:
+    branches: [uhf-staging]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_RANDOM_ROOT_PASSWORD: 'yes'
+          MYSQL_DATABASE: uhf_ci
+          MYSQL_USER: testapp
+          MYSQL_PASSWORD: disposable_local_only
+        ports:
+          - 127.0.0.1:3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+      - run: npm ci --ignore-scripts
+      - run: npm test
+        env:
+          UHF_MYSQL_TEST: '1'

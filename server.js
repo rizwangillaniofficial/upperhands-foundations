@@ -1,6 +1,7 @@
 import {accounts} from './accounts.mjs'
 import { createServer } from 'node:http'
-import { DatabaseSync } from 'node:sqlite'
+import {createRequire} from 'node:module'
+import {connect} from './mysql.mjs'
 import { readFileSync, mkdirSync, readdirSync, realpathSync } from 'node:fs'
 import { extname, join, resolve, dirname, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,10 +22,10 @@ function scan(d){
 scan(web)
 const hash=s=>createHash('sha256').update(s).digest()
 const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;')
-function inbox(db,url){
+async function inbox(db,url){
  const page=Math.min(100000,Math.max(1,parseInt(url.searchParams.get('page'),10)||1))
  const open=url.searchParams.get('status')==='new'
- const rows=db.prepare('SELECT * FROM enquiries '+(open?"WHERE status='new' ":'')+'ORDER BY created DESC LIMIT 26 OFFSET ?').all((page-1)*25)
+ const rows=await db.prepare('SELECT * FROM enquiries '+(open?"WHERE status='new' ":'')+'ORDER BY created DESC LIMIT 26 OFFSET ?').all((page-1)*25)
  const link=p=>'/admin?page='+p+(open?'&amp;status=new':'')
  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Enquiries | Upper Hands</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/inbox.css"></head><body>
  <main class="wrap space"><span class="eyebrow">Upper Hands Foundation</span><h1>Enquiries</h1><p>Donation amounts are expressions of interest. No payments are collected.</p><div class="actions"><a class="btn" href="/admin">All messages</a><a class="textlink" href="/admin?status=new">New only</a></div>
@@ -33,17 +34,19 @@ function inbox(db,url){
  <form method="post" action="/admin"><input type="hidden" name="ref" value="${esc(r.ref)}"><input type="hidden" name="status" value="${r.status==='new'?'reviewed':'new'}"><button class="btn">${r.status==='new'?'Mark reviewed':'Reopen'}</button></form></article>`).join('')}
  <div class="actions">${page>1?'<a href="'+link(page-1)+'">Previous</a>':''}${rows.length>25?'<a href="'+link(page+1)+'">Next</a>':''}</div></main></body></html>`
 }
-export function application(dbPath,pass,origin){
- if(dbPath!==':memory:'){
+export function application(dbPath,pass,origin,mysql){
+ if(!mysql&&dbPath!==':memory:'){
   if(!dbPath||!dbPath.startsWith('/')||resolve(dbPath).startsWith(web+sep))throw Error('Set UHF_DB_PATH to a persistent absolute file path outside public.')
   mkdirSync(dirname(dbPath),{recursive:true,mode:0o700})
  }
  if(!pass||pass.length<20)throw Error('Set UHF_ADMIN_PASSWORD to a long random secret of at least 20 characters.')
  if(!/^https:\/\/[a-z0-9.-]+$/i.test(origin||''))throw Error('Set UHF_ORIGIN to your HTTPS origin without a trailing slash.')
- const db=new DatabaseSync(dbPath)
- db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;')
- if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='enquiries'").get()){
-  db.exec('BEGIN;'+readFileSync(join(base,'schema.sql'),'utf8')+'; COMMIT;')
+ const db=mysql||new (createRequire(import.meta.url)('node:sqlite').DatabaseSync)(dbPath)
+ if(!mysql){
+  db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;')
+  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='enquiries'").get()){
+   db.exec('BEGIN;'+readFileSync(join(base,'schema.sql'),'utf8')+'; COMMIT;')
+  }
  }
  const member=accounts(db,causes)
  const expected=hash('Basic '+Buffer.from('admin:'+pass).toString('base64'))
@@ -74,18 +77,18 @@ export function application(dbPath,pass,origin){
     if(admin){
      const data=new URLSearchParams(body),s=data.get('status')
      if(!['new','reviewed'].includes(s)||!data.get('ref'))return send(400,'Invalid status')
-     db.prepare('UPDATE enquiries SET status=? WHERE ref=?').run(s,data.get('ref'))
+     await db.prepare('UPDATE enquiries SET status=? WHERE ref=?').run(s,data.get('ref'))
      res.writeHead(303,{Location:'/admin'});return res.end()
     }
     if(!req.headers['content-type']?.startsWith('application/json'))return send(415,'JSON required')
     let row
     try{row=validate(JSON.parse(body),causes)}catch{}
     if(!row||row[1]==='volunteer')return send(400,'{"ok":false}','application/json')
-    const {changes}=db.prepare(insert).run(...params(row))
+    const {changes}=await db.prepare(insert).run(...params(row))
     return send(changes?201:429,JSON.stringify(changes?{ok:true,ref:row[0]}:{ok:false}),'application/json')
    }
    if(!['GET','HEAD'].includes(req.method))return send(405,'Unsupported method')
-   if(admin)return send(200,inbox(db,url),types['.html'])
+   if(admin)return send(200,await inbox(db,url),types['.html'])
    const clean=p.replace(/\/index\.html$/,'').replace(/\/+$/,'')||'/'
    const file=files.get(clean)
    if(!file)return send(404,'Page not found. <a href="/">Upper Hands Foundation</a>',types['.html'])
@@ -100,8 +103,12 @@ export function application(dbPath,pass,origin){
 const entryPath=fileURLToPath(import.meta.url)
 let isMain=false
 try{isMain=!!process.argv[1]&&realpathSync(process.argv[1])===realpathSync(entryPath)}catch{}
-if(isMain||process.env.UHF_DB_PATH){
+if(isMain||process.env.UHF_DB_PATH||process.env.UHF_USE_MYSQL==='1'){
  process.umask(0o077)
  const port=Number(process.env.PORT)||3000
- application(process.env.UHF_DB_PATH,process.env.UHF_ADMIN_PASSWORD,process.env.UHF_ORIGIN).listen(port,'0.0.0.0',()=>console.log('Upper Hands Foundation listening on port '+port))
+ const start=mysql=>application(process.env.UHF_DB_PATH,process.env.UHF_ADMIN_PASSWORD,process.env.UHF_ORIGIN,mysql).listen(port,'0.0.0.0',()=>console.log('Upper Hands Foundation listening on port '+port))
+ if(process.env.UHF_USE_MYSQL==='1'){
+  if(!process.env.DATABASE_URL)throw Error('UHF_USE_MYSQL=1 but DATABASE_URL is not set. Refusing to fall back to SQLite.')
+  connect(process.env.DATABASE_URL).then(start).catch(e=>{console.error('MySQL connection failed, not starting:',e.message);process.exit(1)})
+ }else start()
 }
